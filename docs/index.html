@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0f172a" />
+    <title>Meeting Voice</title>
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="stylesheet" href="styles.css" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+  </head>
+  <body>
+    <main class="app">
+      <header class="header">
+        <p class="eyebrow">First slice</p>
+        <h1>Meeting Voice</h1>
+        <p class="subtitle">Record speech, convert it to text, then translate it.</p>
+      </header>
+
+      <section class="card">
+        <div class="lang-row">
+          <label>
+            Speak in
+            <select id="sourceLang"></select>
+          </label>
+          <label>
+            Translate to
+            <select id="targetLang"></select>
+          </label>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Original speech</h2>
+          <button id="translateBtn" class="ghost-btn" type="button">Translate</button>
+        </div>
+        <textarea id="transcript" rows="6" placeholder="Your spoken words will appear here."></textarea>
+        <audio id="player" controls playsinline hidden></audio>
+      </section>
+
+      <section class="card">
+        <h2>Translation</h2>
+        <div id="translation" class="translation empty">The translated text will appear here.</div>
+      </section>
+    </main>
+
+    <footer class="record-bar">
+      <p id="status" class="status">Ready. Choose languages, then tap record.</p>
+      <p id="timer" class="timer">00:00</p>
+      <button id="recordBtn" class="record-btn" type="button">Start recording</button>
+    </footer>
+    <script src="app.js"></script>
+  </body>
+</html>
