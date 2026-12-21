@@ -25,6 +25,13 @@ const timerEl = document.getElementById("timer");
 const transcriptEl = document.getElementById("transcript");
 const translationEl = document.getElementById("translation");
 const playerEl = document.getElementById("player");
+const newBtn = document.getElementById("newBtn");
+const clearBtn = document.getElementById("clearBtn");
+const historyBtn = document.getElementById("historyBtn");
+const closeHistoryBtn = document.getElementById("closeHistoryBtn");
+const historyPanel = document.getElementById("historyPanel");
+const historyList = document.getElementById("historyList");
+const HISTORY_KEY = "meeting-voice-history";
 
 const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 const isIOS =
@@ -333,6 +340,163 @@ async function startRecording() {
   markRecordingUi();
 }
 
+function currentTranslationText() {
+  return translationEl.classList.contains("empty") ? "" : translationEl.textContent.trim();
+}
+
+function hasSessionContent() {
+  return Boolean(transcriptEl.value.trim() || currentTranslationText());
+}
+
+function loadHistory() {
+  try {
+    return JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
+  } catch {
+    return [];
+  }
+}
+
+function saveHistory(items) {
+  localStorage.setItem(HISTORY_KEY, JSON.stringify(items.slice(0, 50)));
+}
+
+function saveCurrentSession() {
+  if (!hasSessionContent()) {
+    return false;
+  }
+
+  const transcript = transcriptEl.value.trim();
+  const translation = currentTranslationText();
+  const items = loadHistory();
+  const latest = items[0];
+  if (
+    latest &&
+    latest.transcript === transcript &&
+    latest.translation === translation &&
+    latest.source === sourceLang.value &&
+    latest.target === targetLang.value
+  ) {
+    return true;
+  }
+
+  items.unshift({
+    id: String(Date.now()),
+    createdAt: new Date().toISOString(),
+    source: sourceLang.value,
+    target: targetLang.value,
+    transcript,
+    translation,
+  });
+  saveHistory(items);
+  return true;
+}
+
+function resetSession(statusMessage) {
+  clearTimeout(liveTranslateTimer);
+  translateSeq += 1;
+  finalTranscript = "";
+  transcriptEl.value = "";
+  setTranslation("The translated text will appear here.", true);
+  timerEl.textContent = "00:00";
+  playerEl.pause();
+  playerEl.removeAttribute("src");
+  playerEl.hidden = true;
+  if (recordedUrl) {
+    URL.revokeObjectURL(recordedUrl);
+    recordedUrl = null;
+  }
+  setStatus(statusMessage);
+}
+
+async function stopIfRecording() {
+  if (recording) {
+    await stopRecording();
+  }
+}
+
+function renderHistory() {
+  const items = loadHistory();
+  historyList.innerHTML = "";
+
+  if (!items.length) {
+    const empty = document.createElement("p");
+    empty.className = "history-empty";
+    empty.textContent = "No saved sessions yet. Tap New after a recording to keep it here.";
+    historyList.append(empty);
+    return;
+  }
+
+  for (const item of items) {
+    const row = document.createElement("article");
+    row.className = "history-item";
+
+    const openBtn = document.createElement("button");
+    openBtn.type = "button";
+    openBtn.className = "open-history";
+    openBtn.innerHTML = `
+      <div class="history-meta">${new Date(item.createdAt).toLocaleString()} · ${item.source.toUpperCase()} → ${item.target.toUpperCase()}</div>
+      <p class="history-preview"></p>
+    `;
+    openBtn.querySelector(".history-preview").textContent = item.transcript || item.translation || "Empty session";
+    openBtn.addEventListener("click", () => openHistoryItem(item.id));
+
+    const actions = document.createElement("div");
+    actions.className = "history-actions";
+    const deleteBtn = document.createElement("button");
+    deleteBtn.type = "button";
+    deleteBtn.className = "ghost-btn";
+    deleteBtn.textContent = "Delete";
+    deleteBtn.addEventListener("click", () => {
+      saveHistory(loadHistory().filter((entry) => entry.id !== item.id));
+      renderHistory();
+    });
+    actions.append(deleteBtn);
+
+    row.append(openBtn, actions);
+    historyList.append(row);
+  }
+}
+
+function openHistoryPanel() {
+  renderHistory();
+  historyPanel.hidden = false;
+}
+
+function closeHistoryPanel() {
+  historyPanel.hidden = true;
+}
+
+async function openHistoryItem(id) {
+  await stopIfRecording();
+  const item = loadHistory().find((entry) => entry.id === id);
+  if (!item) {
+    return;
+  }
+
+  sourceLang.value = item.source;
+  targetLang.value = item.target;
+  transcriptEl.value = item.transcript || "";
+  if (item.translation) {
+    setTranslation(item.translation);
+  } else {
+    setTranslation("The translated text will appear here.", true);
+  }
+  closeHistoryPanel();
+  setStatus("Opened a saved session from History.");
+}
+
+async function clearSession() {
+  await stopIfRecording();
+  resetSession("Cleared. Ready for a new recording.");
+}
+
+async function startNewSession() {
+  await stopIfRecording();
+  const saved = saveCurrentSession();
+  resetSession(saved ? "Saved to History. Ready for a new recording." : "Ready for a new recording.");
+  closeHistoryPanel();
+}
+
 async function stopRecording() {
   recording = false;
   stopTimer();
@@ -381,6 +545,7 @@ async function stopRecording() {
 
   if (transcriptEl.value.trim()) {
     await translateCurrentText();
+    saveCurrentSession();
   } else {
     setStatus("No speech was recognized. You can type the text and tap Translate.");
   }
@@ -431,6 +596,22 @@ sourceLang.addEventListener("change", () => {
 
 targetLang.addEventListener("change", () => {
   scheduleLiveTranslation();
+});
+
+newBtn.addEventListener("click", () => {
+  startNewSession();
+});
+
+clearBtn.addEventListener("click", () => {
+  clearSession();
+});
+
+historyBtn.addEventListener("click", () => {
+  openHistoryPanel();
+});
+
+closeHistoryBtn.addEventListener("click", () => {
+  closeHistoryPanel();
 });
 
 fillLanguageSelects();

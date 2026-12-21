@@ -15,7 +15,20 @@
         <p class="eyebrow">First slice</p>
         <h1>Meeting Voice</h1>
         <p class="subtitle">Record speech, convert it to text, then translate it.</p>
+        <div class="toolbar">
+          <button id="newBtn" class="ghost-btn" type="button">New</button>
+          <button id="clearBtn" class="ghost-btn" type="button">Clear</button>
+          <button id="historyBtn" class="ghost-btn" type="button">History</button>
+        </div>
       </header>
+
+      <section id="historyPanel" class="card history-panel" hidden>
+        <div class="card-head">
+          <h2>History</h2>
+          <button id="closeHistoryBtn" class="ghost-btn" type="button">Close</button>
+        </div>
+        <div id="historyList" class="history-list"></div>
+      </section>
 
       <section class="card">
         <div class="lang-row">

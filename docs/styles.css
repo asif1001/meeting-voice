@@ -32,6 +32,17 @@ body {
   font-size: 2rem;
 }
 
+.toolbar {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.toolbar .ghost-btn {
+  width: 100%;
+}
+
 .eyebrow,
 .subtitle,
 .status,
@@ -185,6 +196,53 @@ textarea {
 audio {
   width: 100%;
   margin-top: 12px;
+}
+
+.history-panel[hidden] {
+  display: none;
+}
+
+.history-list {
+  display: grid;
+  gap: 10px;
+}
+
+.history-empty {
+  margin: 0;
+  color: var(--muted);
+}
+
+.history-item {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #0b1220;
+}
+
+.history-item button.open-history {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+
+.history-meta {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.history-preview {
+  margin: 0;
+}
+
+.history-actions {
+  display: flex;
+  justify-content: flex-end;
 }
 
 @media (max-width: 640px) {
