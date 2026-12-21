@@ -40,6 +40,8 @@ let finalTranscript = "";
 let startedAt = 0;
 let timerId = null;
 let recordedUrl = null;
+let liveTranslateTimer = null;
+let translateSeq = 0;
 
 function fillLanguageSelects() {
   for (const language of languages) {
@@ -153,6 +155,39 @@ async function translateText(text, from, to) {
   }
 }
 
+function scheduleLiveTranslation() {
+  clearTimeout(liveTranslateTimer);
+  liveTranslateTimer = setTimeout(() => {
+    liveTranslateCurrentText();
+  }, 400);
+}
+
+async function liveTranslateCurrentText() {
+  const text = transcriptEl.value.trim();
+  if (!text) {
+    return;
+  }
+
+  const seq = ++translateSeq;
+  try {
+    const translatedText = await translateText(text, sourceLang.value, targetLang.value);
+    if (seq !== translateSeq) {
+      return;
+    }
+    setTranslation(translatedText);
+    if (recording) {
+      setStatus(`Listening in ${selectedLanguage(sourceLang).label}... Live translation on.`);
+    }
+  } catch {
+    if (seq !== translateSeq) {
+      return;
+    }
+    if (recording) {
+      setStatus("Listening... live translation will retry.");
+    }
+  }
+}
+
 async function translateCurrentText() {
   const text = transcriptEl.value.trim();
   if (!text) {
@@ -160,13 +195,21 @@ async function translateCurrentText() {
     return;
   }
 
+  clearTimeout(liveTranslateTimer);
+  const seq = ++translateSeq;
   translateBtn.disabled = true;
   setStatus("Translating...");
   try {
     const translatedText = await translateText(text, sourceLang.value, targetLang.value);
+    if (seq !== translateSeq) {
+      return;
+    }
     setTranslation(translatedText);
     setStatus("Translation ready.");
   } catch (error) {
+    if (seq !== translateSeq) {
+      return;
+    }
     setTranslation(error.message, true);
     setStatus("Translation failed. You can try again.");
   } finally {
@@ -195,6 +238,7 @@ function setupRecognition() {
       }
     }
     transcriptEl.value = `${finalTranscript} ${interim}`.trim();
+    scheduleLiveTranslation();
   };
 
   instance.onerror = (event) => {
@@ -242,7 +286,7 @@ function startIosListening() {
 
   finalTranscript = "";
   transcriptEl.value = "";
-  setTranslation("The translated text will appear here.", true);
+  setTranslation("Live translation will appear here as you speak.", true);
   playerEl.hidden = true;
 
   recognition = setupRecognition();
@@ -275,13 +319,13 @@ async function startRecording() {
 
   finalTranscript = "";
   transcriptEl.value = "";
-  setTranslation("The translated text will appear here.", true);
+  setTranslation("Live translation will appear here as you speak.", true);
 
   recognition = setupRecognition();
   if (recognition) {
     recognition.lang = selectedLanguage(sourceLang).speech;
     recognition.start();
-    setStatus(`Listening in ${selectedLanguage(sourceLang).label}...`);
+    setStatus(`Listening in ${selectedLanguage(sourceLang).label}... Live translation on.`);
   } else {
     setStatus("Recording audio. Live speech-to-text is not supported in this browser.");
   }
@@ -374,10 +418,19 @@ translateBtn.addEventListener("click", () => {
   translateCurrentText();
 });
 
+transcriptEl.addEventListener("input", () => {
+  scheduleLiveTranslation();
+});
+
 sourceLang.addEventListener("change", () => {
   if (recognition) {
     recognition.lang = selectedLanguage(sourceLang).speech;
   }
+  scheduleLiveTranslation();
+});
+
+targetLang.addEventListener("change", () => {
+  scheduleLiveTranslation();
 });
 
 fillLanguageSelects();
