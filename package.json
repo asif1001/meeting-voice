@@ -1,0 +1,9 @@
+{
+  "name": "meeting-voice",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Record speech, convert it to text, and translate it.",
+  "scripts": {
+    "start": "node server.mjs"
+  }
+}
