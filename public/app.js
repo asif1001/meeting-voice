@@ -31,6 +31,7 @@ const historyBtn = document.getElementById("historyBtn");
 const closeHistoryBtn = document.getElementById("closeHistoryBtn");
 const historyPanel = document.getElementById("historyPanel");
 const historyList = document.getElementById("historyList");
+const recordBar = document.querySelector(".record-bar");
 const HISTORY_KEY = "meeting-voice-history";
 
 const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -43,12 +44,19 @@ let mediaRecorder = null;
 let mediaStream = null;
 let audioChunks = [];
 let recording = false;
-let finalTranscript = "";
+let committedTranscript = "";
+let sessionFinal = "";
+let sessionInterim = "";
 let startedAt = 0;
 let timerId = null;
 let recordedUrl = null;
 let liveTranslateTimer = null;
 let translateSeq = 0;
+let restartTimer = null;
+let sessionStartedAt = 0;
+let quickEndCount = 0;
+let wakeLock = null;
+let hearingSpeech = false;
 
 function fillLanguageSelects() {
   for (const language of languages) {
@@ -65,6 +73,14 @@ function selectedLanguage(select) {
 
 function setStatus(message) {
   statusEl.textContent = message;
+}
+
+function listeningStatus() {
+  const language = selectedLanguage(sourceLang).label;
+  if (hearingSpeech) {
+    return `Hearing ${language} speech... Keep talking.`;
+  }
+  return `Listening in ${language}... Speak clearly, then pause briefly.`;
 }
 
 function formatTime(ms) {
@@ -90,6 +106,31 @@ function stopTimer() {
 function setTranslation(text, empty = false) {
   translationEl.textContent = text;
   translationEl.classList.toggle("empty", empty);
+}
+
+function joinSpeech(...parts) {
+  return parts
+    .map((part) => String(part || "").trim())
+    .filter(Boolean)
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function currentTranscript() {
+  return joinSpeech(committedTranscript, sessionFinal, sessionInterim);
+}
+
+function renderTranscript() {
+  transcriptEl.value = currentTranscript();
+  transcriptEl.scrollTop = transcriptEl.scrollHeight;
+}
+
+function commitSessionText() {
+  committedTranscript = joinSpeech(committedTranscript, sessionFinal, sessionInterim);
+  sessionFinal = "";
+  sessionInterim = "";
+  renderTranscript();
 }
 
 function chunkText(text, maxLength = 450) {
@@ -183,7 +224,7 @@ async function liveTranslateCurrentText() {
     }
     setTranslation(translatedText);
     if (recording) {
-      setStatus(`Listening in ${selectedLanguage(sourceLang).label}... Live translation on.`);
+      setStatus(listeningStatus());
     }
   } catch {
     if (seq !== translateSeq) {
@@ -224,61 +265,205 @@ async function translateCurrentText() {
   }
 }
 
-function setupRecognition() {
+async function keepScreenAwake() {
+  if (!navigator.wakeLock?.request) {
+    return;
+  }
+  try {
+    wakeLock = await navigator.wakeLock.request("screen");
+  } catch {
+    wakeLock = null;
+  }
+}
+
+async function releaseScreenAwake() {
+  if (!wakeLock) {
+    return;
+  }
+  try {
+    await wakeLock.release();
+  } catch {
+    // Ignore release errors after the page already hid the lock.
+  }
+  wakeLock = null;
+}
+
+function setListeningUi(active) {
+  recordBar.classList.toggle("listening", active);
+  recordBtn.classList.toggle("recording", active);
+  recordBtn.textContent = active ? "Stop recording" : "Start recording";
+}
+
+function ensureRecognition() {
   if (!SpeechRecognition) {
     return null;
   }
+  if (recognition) {
+    recognition.lang = selectedLanguage(sourceLang).speech;
+    return recognition;
+  }
 
   const instance = new SpeechRecognition();
-  instance.continuous = !isIOS;
+  instance.continuous = true;
   instance.interimResults = true;
+  instance.maxAlternatives = 1;
   instance.lang = selectedLanguage(sourceLang).speech;
 
+  instance.onstart = () => {
+    sessionStartedAt = Date.now();
+    if (recording) {
+      setStatus(listeningStatus());
+    }
+  };
+
+  instance.onsoundstart = () => {
+    if (recording) {
+      setStatus(`Listening in ${selectedLanguage(sourceLang).label}... Sound detected.`);
+    }
+  };
+
+  instance.onspeechstart = () => {
+    hearingSpeech = true;
+    if (recording) {
+      setStatus(listeningStatus());
+    }
+  };
+
+  instance.onspeechend = () => {
+    hearingSpeech = false;
+    if (recording) {
+      setStatus(listeningStatus());
+    }
+  };
+
   instance.onresult = (event) => {
-    let interim = "";
-    for (let i = event.resultIndex; i < event.results.length; i += 1) {
-      const piece = event.results[i][0].transcript;
+    let nextFinal = "";
+    let nextInterim = "";
+    for (let i = 0; i < event.results.length; i += 1) {
+      const piece = event.results[i][0]?.transcript || "";
       if (event.results[i].isFinal) {
-        finalTranscript = `${finalTranscript} ${piece}`.trim();
+        nextFinal = joinSpeech(nextFinal, piece);
       } else {
-        interim += piece;
+        nextInterim = joinSpeech(nextInterim, piece);
       }
     }
-    transcriptEl.value = `${finalTranscript} ${interim}`.trim();
+    sessionFinal = nextFinal;
+    sessionInterim = nextInterim;
+    if (sessionFinal || sessionInterim) {
+      quickEndCount = 0;
+      hearingSpeech = Boolean(sessionInterim) || hearingSpeech;
+    }
+    renderTranscript();
     scheduleLiveTranslation();
+    if (recording) {
+      setStatus(listeningStatus());
+    }
   };
 
   instance.onerror = (event) => {
     if (event.error === "no-speech" || event.error === "aborted") {
       return;
     }
-    if (event.error === "not-allowed") {
+    if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+      recording = false;
+      setListeningUi(false);
+      stopTimer();
       setStatus("Microphone permission denied. Allow the microphone, then tap Start recording again.");
+      return;
+    }
+    if (event.error === "audio-capture") {
+      setStatus("The microphone is busy. Close other apps using it, then try again.");
+      return;
+    }
+    if (event.error === "network") {
+      setStatus("Speech service needs a network connection. Listening will retry.");
       return;
     }
     setStatus(`Speech recognition error: ${event.error}`);
   };
 
   instance.onend = () => {
-    if (recording) {
-      try {
-        recognition = setupRecognition();
-        recognition.lang = selectedLanguage(sourceLang).speech;
-        recognition.start();
-      } catch {
-        // Safari can throw if start() is called too quickly.
-      }
+    hearingSpeech = false;
+    if (!recording) {
+      return;
     }
+
+    commitSessionText();
+    const livedMs = Date.now() - sessionStartedAt;
+    if (livedMs < 800) {
+      quickEndCount += 1;
+    } else {
+      quickEndCount = 0;
+    }
+
+    if (quickEndCount >= 5) {
+      recording = false;
+      setListeningUi(false);
+      stopTimer();
+      releaseScreenAwake();
+      setStatus("Listening stopped. Tap Start recording and speak after the Listening message.");
+      return;
+    }
+
+    const delay = Math.min(250 + quickEndCount * 150, 800);
+    clearTimeout(restartTimer);
+    restartTimer = setTimeout(() => {
+      restartTimer = null;
+      if (!recording) {
+        return;
+      }
+      startRecognitionEngine();
+    }, delay);
   };
 
-  return instance;
+  recognition = instance;
+  return recognition;
+}
+
+function startRecognitionEngine() {
+  const instance = ensureRecognition();
+  if (!instance) {
+    return false;
+  }
+  instance.lang = selectedLanguage(sourceLang).speech;
+  try {
+    instance.start();
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+function stopRecognitionEngine() {
+  clearTimeout(restartTimer);
+  restartTimer = null;
+  if (!recognition) {
+    return;
+  }
+  try {
+    recognition.stop();
+  } catch {
+    // Ignore stop errors after the session already ended.
+  }
 }
 
 function markRecordingUi() {
   recording = true;
-  recordBtn.textContent = "Stop recording";
-  recordBtn.classList.add("recording");
+  setListeningUi(true);
   startTimer();
+  keepScreenAwake();
+}
+
+function prepareListeningSession() {
+  committedTranscript = transcriptEl.value.trim();
+  sessionFinal = "";
+  sessionInterim = "";
+  hearingSpeech = false;
+  quickEndCount = 0;
+  if (!committedTranscript) {
+    setTranslation("Live translation will appear here as you speak.", true);
+  }
+  playerEl.hidden = true;
 }
 
 function startIosListening() {
@@ -291,53 +476,58 @@ function startIosListening() {
     return;
   }
 
-  finalTranscript = "";
-  transcriptEl.value = "";
-  setTranslation("Live translation will appear here as you speak.", true);
-  playerEl.hidden = true;
-
-  recognition = setupRecognition();
-  recognition.lang = selectedLanguage(sourceLang).speech;
-  recognition.start();
+  prepareListeningSession();
   markRecordingUi();
-  setStatus(`Listening in ${selectedLanguage(sourceLang).label}... Speak now.`);
+  if (!startRecognitionEngine()) {
+    recording = false;
+    stopTimer();
+    setListeningUi(false);
+    releaseScreenAwake();
+    setStatus("This iPhone browser cannot convert speech to text. Open the link in Safari.");
+    return;
+  }
+  setStatus(`Listening in ${selectedLanguage(sourceLang).label}... Speak now. Keep Safari open.`);
 }
 
 async function startRecording() {
-  if (!navigator.mediaDevices?.getUserMedia) {
-    setStatus("This browser cannot access the microphone.");
-    return;
-  }
+  prepareListeningSession();
 
-  mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-  audioChunks = [];
-  const mimeType = MediaRecorder.isTypeSupported("audio/mp4")
-    ? "audio/mp4"
-    : MediaRecorder.isTypeSupported("audio/webm")
-      ? "audio/webm"
-      : "";
-  mediaRecorder = mimeType ? new MediaRecorder(mediaStream, { mimeType }) : new MediaRecorder(mediaStream);
-  mediaRecorder.ondataavailable = (event) => {
-    if (event.data.size > 0) {
-      audioChunks.push(event.data);
-    }
-  };
-  mediaRecorder.start();
-
-  finalTranscript = "";
-  transcriptEl.value = "";
-  setTranslation("Live translation will appear here as you speak.", true);
-
-  recognition = setupRecognition();
-  if (recognition) {
-    recognition.lang = selectedLanguage(sourceLang).speech;
-    recognition.start();
-    setStatus(`Listening in ${selectedLanguage(sourceLang).label}... Live translation on.`);
-  } else {
-    setStatus("Recording audio. Live speech-to-text is not supported in this browser.");
+  if (navigator.mediaDevices?.getUserMedia) {
+    mediaStream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        channelCount: 1,
+      },
+    });
+    audioChunks = [];
+    const mimeType = MediaRecorder.isTypeSupported("audio/mp4")
+      ? "audio/mp4"
+      : MediaRecorder.isTypeSupported("audio/webm")
+        ? "audio/webm"
+        : "";
+    mediaRecorder = mimeType ? new MediaRecorder(mediaStream, { mimeType }) : new MediaRecorder(mediaStream);
+    mediaRecorder.ondataavailable = (event) => {
+      if (event.data.size > 0) {
+        audioChunks.push(event.data);
+      }
+    };
+    mediaRecorder.start(250);
   }
 
   markRecordingUi();
+  if (startRecognitionEngine()) {
+    setStatus(`Listening in ${selectedLanguage(sourceLang).label}... Live translation on.`);
+  } else if (mediaStream) {
+    setStatus("Recording audio. Live speech-to-text is not supported in this browser.");
+  } else {
+    recording = false;
+    stopTimer();
+    setListeningUi(false);
+    releaseScreenAwake();
+    setStatus("This browser cannot access the microphone.");
+  }
 }
 
 function currentTranslationText() {
@@ -394,7 +584,9 @@ function saveCurrentSession() {
 function resetSession(statusMessage) {
   clearTimeout(liveTranslateTimer);
   translateSeq += 1;
-  finalTranscript = "";
+  committedTranscript = "";
+  sessionFinal = "";
+  sessionInterim = "";
   transcriptEl.value = "";
   setTranslation("The translated text will appear here.", true);
   timerEl.textContent = "00:00";
@@ -475,7 +667,10 @@ async function openHistoryItem(id) {
 
   sourceLang.value = item.source;
   targetLang.value = item.target;
-  transcriptEl.value = item.transcript || "";
+  committedTranscript = item.transcript || "";
+  sessionFinal = "";
+  sessionInterim = "";
+  transcriptEl.value = committedTranscript;
   if (item.translation) {
     setTranslation(item.translation);
   } else {
@@ -499,18 +694,12 @@ async function startNewSession() {
 
 async function stopRecording() {
   recording = false;
+  hearingSpeech = false;
   stopTimer();
-  recordBtn.textContent = "Start recording";
-  recordBtn.classList.remove("recording");
-
-  if (recognition) {
-    recognition.onend = null;
-    try {
-      recognition.stop();
-    } catch {
-      // Ignore stop errors after the session already ended.
-    }
-  }
+  setListeningUi(false);
+  stopRecognitionEngine();
+  commitSessionText();
+  await releaseScreenAwake();
 
   if (!isIOS) {
     const recorderStopped = new Promise((resolve) => {
@@ -526,6 +715,7 @@ async function stopRecording() {
 
     if (mediaStream) {
       mediaStream.getTracks().forEach((track) => track.stop());
+      mediaStream = null;
     }
 
     if (audioChunks.length) {
@@ -539,15 +729,11 @@ async function stopRecording() {
     }
   }
 
-  if (!transcriptEl.value.trim() && finalTranscript) {
-    transcriptEl.value = finalTranscript;
-  }
-
   if (transcriptEl.value.trim()) {
     await translateCurrentText();
     saveCurrentSession();
   } else {
-    setStatus("No speech was recognized. You can type the text and tap Translate.");
+    setStatus("No speech was recognized. Speak closer to the phone, then tap Start recording again.");
   }
 }
 
@@ -567,8 +753,11 @@ recordBtn.addEventListener("click", async () => {
   } catch (error) {
     recording = false;
     stopTimer();
-    recordBtn.textContent = "Start recording";
-    recordBtn.classList.remove("recording");
+    setListeningUi(false);
+    releaseScreenAwake();
+    if (!transcriptEl.value.trim()) {
+      setTranslation("The translated text will appear here.", true);
+    }
     if (error?.name === "NotAllowedError" || /permission denied/i.test(error.message || "")) {
       setStatus("Microphone permission denied. Allow the microphone, then tap Start recording again.");
     } else if (error?.name === "NotFoundError") {
@@ -584,6 +773,9 @@ translateBtn.addEventListener("click", () => {
 });
 
 transcriptEl.addEventListener("input", () => {
+  committedTranscript = transcriptEl.value.trim();
+  sessionFinal = "";
+  sessionInterim = "";
   scheduleLiveTranslation();
 });
 
@@ -614,7 +806,21 @@ closeHistoryBtn.addEventListener("click", () => {
   closeHistoryPanel();
 });
 
+document.addEventListener("visibilitychange", () => {
+  if (!recording) {
+    return;
+  }
+  if (document.hidden) {
+    setStatus("Listening paused because Safari went to the background. Return to this page.");
+    return;
+  }
+  keepScreenAwake();
+  startRecognitionEngine();
+  setStatus(listeningStatus());
+});
+
 fillLanguageSelects();
+ensureRecognition();
 
 if (!window.isSecureContext) {
   setStatus("Microphone needs HTTPS. Open the GitHub Pages link on your iPhone.");

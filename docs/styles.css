@@ -141,6 +141,21 @@ textarea {
 .record-btn.recording {
   background: var(--danger);
   color: white;
+  animation: listen-pulse 1.4s ease-in-out infinite;
+}
+
+.record-bar.listening .status {
+  color: #fda4af;
+}
+
+@keyframes listen-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(251, 113, 133, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 10px rgba(251, 113, 133, 0);
+  }
 }
 
 .ghost-btn {
